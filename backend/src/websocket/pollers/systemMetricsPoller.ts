@@ -18,7 +18,11 @@ type SystemMetricsPollerOptions = {
 export function startSystemMetricsPoller(wss: WebSocketServer, opts?: SystemMetricsPollerOptions): NodeJS.Timeout {
     const intervalMs = opts?.intervalMs ?? 10_000;
 
+    let running = false;
+
     const timer = setInterval(async () => {
+        if (running) return;
+        running = true;
         try {
             const now = Date.now();
             if (now - lastPruneAt > PRUNE_EVERY_MS) {
@@ -63,6 +67,8 @@ export function startSystemMetricsPoller(wss: WebSocketServer, opts?: SystemMetr
             });
         } catch (error) {
             logError('WS:POLLER:SYSTEM_METRICS', error);
+        } finally {
+            running = false;
         }
     }, intervalMs);
 

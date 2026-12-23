@@ -76,7 +76,7 @@ async function hasServerPermission(
   return perms.includes('*') || perms.includes(perm);
 }
 
-export function setupWebSocket(wss: WebSocketServer): void {
+export function setupWebSocket(wss: WebSocketServer): { stop: () => void } {
   const broadcaster = attachBroadcaster(wss);
 
   // Start global pollers once at boot
@@ -142,7 +142,7 @@ export function setupWebSocket(wss: WebSocketServer): void {
     });
   });
 
-  const shutdown = () => {
+  const stop = () => {
     clearInterval(heartbeatInterval);
     clearInterval(systemMetricsTimer);
     clearInterval(serverMetricsTimer);
@@ -153,16 +153,9 @@ export function setupWebSocket(wss: WebSocketServer): void {
     } catch {
       // Ignore shutdown cleanup errors.
     }
-
-    try {
-      wss.close();
-    } catch {
-      // Ignore shutdown cleanup errors.
-    }
   };
 
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  return { stop };
 }
 
 async function routeMessage(
