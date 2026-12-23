@@ -31,7 +31,7 @@ function renderMessageWithLinks(message: string) {
           key={`link-${index}`}
           href={part}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="break-all font-medium text-cyan-300 underline decoration-cyan-500/60 underline-offset-2 transition-colors hover:text-cyan-200"
         >
           {part}

@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "lint": "eslint . --report-unused-disable-directives",
+    "test": "node --test --test-timeout=30000 \"utils/**/*.test.ts\"",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

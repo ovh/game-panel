@@ -36,14 +36,22 @@ const getCookieValue = (name: string): string | null => {
 
 export const setCookieValue = (name: string, value: string) => {
   if (typeof document === 'undefined') return;
-  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; SameSite=Lax`;
+  const secure = getBrowserProtocol() === 'https:' ? '; Secure' : '';
+  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; SameSite=Lax${secure}`;
 };
 
 export const clearCookieValue = (name: string) => {
   if (typeof document === 'undefined') return;
-  document.cookie = `${name}=; Max-Age=0; path=/; SameSite=Lax`;
+  const secure = getBrowserProtocol() === 'https:' ? '; Secure' : '';
+  document.cookie = `${name}=; Max-Age=0; path=/; SameSite=Lax${secure}`;
 };
 
 export const getStoredToken = (): string | null => {
-  return localStorage.getItem(AUTH_TOKEN_KEY) || getCookieValue(AUTH_TOKEN_KEY);
+  try {
+    const stored = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (stored) return stored;
+  } catch {
+    // Storage may be unavailable or restricted (e.g. private browsing).
+  }
+  return getCookieValue(AUTH_TOKEN_KEY);
 };

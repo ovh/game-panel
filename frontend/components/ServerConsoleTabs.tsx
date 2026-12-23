@@ -340,20 +340,19 @@ export function ServerConsoleTabs({
   };
 
   const getLogColor = (type: LogEntry['type']) => {
-    const isDark = true;
     switch (type) {
       case 'error':
-        return isDark ? 'text-red-400' : 'text-red-200';
+        return 'text-red-400';
       case 'warning':
-        return isDark ? 'text-yellow-400' : 'text-yellow-200';
+        return 'text-yellow-400';
       case 'success':
-        return isDark ? 'text-green-400' : 'text-green-200';
+        return 'text-green-400';
       case 'command':
-        return isDark ? 'text-[var(--color-cyan-400)]' : 'text-white';
+        return 'text-[var(--color-cyan-400)]';
       case 'action':
-        return isDark ? 'text-purple-400' : 'text-purple-200';
+        return 'text-purple-400';
       default:
-        return isDark ? 'text-gray-300' : 'text-white';
+        return 'text-gray-300';
     }
   };
 
@@ -547,6 +546,15 @@ export function ServerConsoleTabs({
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     document.body.style.userSelect = '';
   };
+
+  useEffect(() => {
+    return () => {
+      cancelAnimationFrame(resizeAutoScrollRef.current);
+      if (typeof document !== 'undefined') {
+        document.body.style.userSelect = '';
+      }
+    };
+  }, []);
 
   return (
     <div

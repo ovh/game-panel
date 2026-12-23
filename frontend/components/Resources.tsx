@@ -1,6 +1,7 @@
 import { BookOpen, Video, FileText, ExternalLink, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { apiClient, type CatalogResourceItem } from '../utils/api';
+import { toSafeHttpUrl } from '../utils/url';
 import { AppButton, AppCard, AppInput, AppSelect } from '../src/ui/components';
 
 const MAX_VISIBLE_RESOURCES = 9;
@@ -183,51 +184,67 @@ export function Resources() {
       {!isLoading && !loadError && (
         <>
           <div className="px-8 pb-8 grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {displayedResources.map((resource) => (
-              <a
-                key={resource.id}
-                href={resource.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${cardBg} flex h-full flex-col rounded-xl p-6 border ${cardBorder} hover:border-gray-700 transition-all duration-300 group hover:shadow-xl hover:-translate-y-1`}
-              >
-                <div className="flex items-start justify-between mb-5">
-                  <div
-                    className={`${getTypeBadgeColor(resource.mediaType)} p-3 rounded-lg shadow-sm`}
-                  >
-                    {getTypeIcon(resource.mediaType)}
-                  </div>
-                  <ExternalLink
-                    className={`w-5 h-5 ${textTertiary} opacity-0 group-hover:opacity-100 transition-all duration-300 transform group-hover:translate-x-1 group-hover:-translate-y-1`}
-                  />
-                </div>
-
-                <h3
-                  className={`text-xl font-semibold mb-3 line-clamp-2 min-h-[3.5rem] ${textPrimary} group-hover:text-[var(--gp-ods-accent-primary)] transition-colors`}
-                >
-                  {resource.title}
-                </h3>
-
-                <p className={`${textSecondary} text-sm mb-5 line-clamp-2 leading-relaxed`}>
-                  {resource.description}
-                </p>
-
-                <div
-                  className={`mt-auto flex items-center justify-between gap-2 pt-4 border-t border-gray-800`}
-                >
-                  <span className="text-xs font-medium px-3 py-1.5 rounded-full bg-gray-800 text-gray-300">
-                    {resource.category}
-                  </span>
-                  <div className="flex items-center gap-2 text-xs text-gray-400">
-                    {resource.gameKey && (
-                      <span className="px-2 py-1 rounded-full bg-gray-800/80 text-gray-300">
-                        {resource.gameKey.toUpperCase()}
-                      </span>
+            {displayedResources.map((resource) => {
+              const safeUrl = toSafeHttpUrl(resource.url);
+              const cardContent = (
+                <>
+                  <div className="flex items-start justify-between mb-5">
+                    <div
+                      className={`${getTypeBadgeColor(resource.mediaType)} p-3 rounded-lg shadow-sm`}
+                    >
+                      {getTypeIcon(resource.mediaType)}
+                    </div>
+                    {safeUrl && (
+                      <ExternalLink
+                        className={`w-5 h-5 ${textTertiary} opacity-0 group-hover:opacity-100 transition-all duration-300 transform group-hover:translate-x-1 group-hover:-translate-y-1`}
+                      />
                     )}
                   </div>
+
+                  <h3
+                    className={`text-xl font-semibold mb-3 line-clamp-2 min-h-[3.5rem] ${textPrimary} group-hover:text-[var(--gp-ods-accent-primary)] transition-colors`}
+                  >
+                    {resource.title}
+                  </h3>
+
+                  <p className={`${textSecondary} text-sm mb-5 line-clamp-2 leading-relaxed`}>
+                    {resource.description}
+                  </p>
+
+                  <div
+                    className={`mt-auto flex items-center justify-between gap-2 pt-4 border-t border-gray-800`}
+                  >
+                    <span className="text-xs font-medium px-3 py-1.5 rounded-full bg-gray-800 text-gray-300">
+                      {resource.category}
+                    </span>
+                    <div className="flex items-center gap-2 text-xs text-gray-400">
+                      {resource.gameKey && (
+                        <span className="px-2 py-1 rounded-full bg-gray-800/80 text-gray-300">
+                          {resource.gameKey.toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              );
+              const cardClassName = `${cardBg} flex h-full flex-col rounded-xl p-6 border ${cardBorder} hover:border-gray-700 transition-all duration-300 group hover:shadow-xl hover:-translate-y-1`;
+
+              return safeUrl ? (
+                <a
+                  key={resource.id}
+                  href={safeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cardClassName}
+                >
+                  {cardContent}
+                </a>
+              ) : (
+                <div key={resource.id} className={cardClassName}>
+                  {cardContent}
                 </div>
-              </a>
-            ))}
+              );
+            })}
           </div>
 
           {hasMoreResources && (
