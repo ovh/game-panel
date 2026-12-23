@@ -63,7 +63,7 @@ const corsOptions: CorsOptions = {
     const isAllowed = !!requestOrigin && allowedOrigins.has(requestOrigin);
 
     if (isAllowed) return callback(null, true);
-    return callback(new Error('CORS not allowed'));
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],

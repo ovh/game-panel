@@ -11,6 +11,7 @@ import {
     requirePositiveInt,
     requireString,
 } from '../utils/httpValidation.js';
+import { getSafeInlineFileHeaders } from './securityHelpers.js';
 
 const MAX_INLINE_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 
@@ -46,7 +47,10 @@ router.get('/', requireServerPermission(PERMISSIONS.fs.read), async (req: Authen
         }
 
         // Inline/open
-        res.setHeader('Content-Type', guessContentTypeByName(filename));
+        const headers = getSafeInlineFileHeaders(filename, guessContentTypeByName(filename));
+        for (const [key, value] of Object.entries(headers)) {
+            res.setHeader(key, value);
+        }
         return res.sendFile(resolved.absPath, { dotfiles: 'allow' });
     } catch (error) {
         return sendRouteError(res, error, {

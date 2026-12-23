@@ -1,11 +1,12 @@
 import { Router, type Request, type Response } from 'express';
-import { requireGlobalPermission } from '../middleware/auth.js';
+import { type AuthenticatedRequest, requireGlobalPermission } from '../middleware/auth.js';
 import { userRepository } from '../database/index.js';
 import { hashPassword } from '../utils/auth.js';
 import { sendRouteError } from '../utils/routeErrors.js';
 import { PERMISSIONS } from '../permissions.js';
 import { toIsoTimestamp } from '../utils/time.js';
 import { optionalBoolean, requireBodyObject, requirePositiveInt } from '../utils/httpValidation.js';
+import { validateGlobalPermissionsGrant } from './securityHelpers.js';
 
 const router = Router();
 
@@ -76,7 +77,7 @@ router.get(
 router.patch(
     '/:id',
     requireGlobalPermission(PERMISSIONS.users.manage),
-    async (req: Request, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
         try {
             const id = requirePositiveInt(req.params.id, 'Invalid user id');
             const body = requireBodyObject(req.body);
@@ -110,8 +111,19 @@ router.patch(
                 return res.status(400).json({ error: 'globalPermissions must be an array of strings' });
             }
 
-            if (globalPermissions && globalPermissions.includes('*')) {
-                return res.status(400).json({ error: 'Wildcard permission "*" is reserved for root' });
+            if (globalPermissions) {
+                const isRoot = Boolean(req.user?.isRoot);
+                const callerPermissions = isRoot
+                    ? []
+                    : await userRepository.getGlobalPermissions(req.user!.userId);
+                const validation = validateGlobalPermissionsGrant({
+                    requested: globalPermissions,
+                    isRoot,
+                    callerPermissions,
+                });
+                if (!validation.ok) {
+                    return res.status(validation.status).json({ error: validation.error });
+                }
             }
 
             const isEnabled = optionalBoolean(body.isEnabled, 'isEnabled must be a boolean');
@@ -137,7 +149,7 @@ router.patch(
 router.delete(
     '/:id',
     requireGlobalPermission(PERMISSIONS.users.manage),
-    async (req: Request, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
         try {
             const id = requirePositiveInt(req.params.id, 'Invalid user id');
 
@@ -165,7 +177,7 @@ router.delete(
 router.post(
     '/:id/reset-password',
     requireGlobalPermission(PERMISSIONS.users.manage),
-    async (req: Request, res: Response) => {
+    async (req: AuthenticatedRequest, res: Response) => {
         try {
             const id = requirePositiveInt(req.params.id, 'Invalid user id');
             const body = requireBodyObject(req.body);
