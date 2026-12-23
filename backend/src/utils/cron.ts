@@ -44,6 +44,9 @@ function normalizeToken(token: string, names?: Record<string, number>): string {
 
 function parseNumber(value: string, min: number, max: number, names?: Record<string, number>): number {
     const normalized = normalizeToken(value, names);
+    if (!/^\d+$/.test(normalized)) {
+        throw new Error(`Invalid cron field value: ${value}`);
+    }
     const parsed = Number.parseInt(normalized, 10);
     if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
         throw new Error(`Invalid cron field value: ${value}`);
@@ -61,12 +64,16 @@ function parseField(
     if (!field) throw new Error('Cron field is empty');
 
     const values = new Set<number>();
-    const wildcard = field === '*' || field.startsWith('*/');
+    const wildcard = field === '*' || (!field.includes(',') && field.startsWith('*/'));
 
     for (const part of field.split(',')) {
         if (!part) throw new Error('Cron field contains an empty list item');
 
-        const [rangePart, stepPart] = part.split('/');
+        const slashParts = part.split('/');
+        if (slashParts.length > 2) {
+            throw new Error(`Invalid cron step syntax: ${part}`);
+        }
+        const [rangePart, stepPart] = slashParts;
         const maxStep = max - min + 1;
         const step = stepPart === undefined ? 1 : parseNumber(stepPart, 1, maxStep);
         if (step < 1) throw new Error('Cron step must be positive');
@@ -78,7 +85,11 @@ function parseField(
             start = min;
             end = max;
         } else if (rangePart.includes('-')) {
-            const [rawStart, rawEnd] = rangePart.split('-');
+            const rangeParts = rangePart.split('-');
+            if (rangeParts.length !== 2) {
+                throw new Error(`Invalid cron range syntax: ${rangePart}`);
+            }
+            const [rawStart, rawEnd] = rangeParts;
             start = parseNumber(rawStart, min, max, opts.names);
             end = parseNumber(rawEnd, min, max, opts.names);
             if (start > end) throw new Error('Cron range start must be <= end');
@@ -135,6 +146,9 @@ function matchesCron(date: Date, cron: ParsedCron): boolean {
 }
 
 export function nextCronRunAt(expression: string, from = new Date()): Date {
+    if (!Number.isFinite(from.getTime())) {
+        throw new Error('Invalid reference date');
+    }
     const cron = parseCronExpression(expression);
     const candidate = new Date(from.getTime());
     candidate.setSeconds(0, 0);
