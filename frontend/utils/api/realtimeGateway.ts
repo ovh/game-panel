@@ -192,6 +192,17 @@ export class RealtimeGateway {
             this.flushPendingSubscriptions();
           }
 
+          const isAuthRejected =
+            data?.type === 'auth:error' || (data?.type === 'error' && !this.wsAuthed);
+          if (isAuthRejected) {
+            this.allowReconnect = false;
+            try {
+              ws.close();
+            } catch {
+              // Ignore close errors on partially-open sockets.
+            }
+          }
+
           if (this.wsListeners.size > 0) {
             this.wsListeners.forEach((listener) => {
               try {
@@ -461,11 +472,22 @@ export class RealtimeGateway {
       return Promise.reject(new Error('No authentication token'));
     }
 
+    const HANDSHAKE_TIMEOUT_MS = 15000;
+
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(WS_URL);
       let settled = false;
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+      const clearHandshakeTimer = () => {
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+      };
 
       const cleanup = () => {
+        clearHandshakeTimer();
         ws.onopen = null;
         ws.onmessage = null;
         ws.onerror = null;
@@ -478,6 +500,15 @@ export class RealtimeGateway {
         cleanup();
         reject(error instanceof Error ? error : new Error(String(error)));
       };
+
+      timeoutId = setTimeout(() => {
+        fail(new Error('WebSocket authentication timed out'));
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors on partially-open sockets.
+        }
+      }, HANDSHAKE_TIMEOUT_MS);
 
       ws.onopen = () => {
         this.sendWebSocketAuth(ws, token);
@@ -494,7 +525,7 @@ export class RealtimeGateway {
             return;
           }
 
-          if (data?.type === 'error') {
+          if (data?.type === 'auth:error' || data?.type === 'error') {
             fail(data?.error || 'WebSocket authentication failed');
             try {
               ws.close();

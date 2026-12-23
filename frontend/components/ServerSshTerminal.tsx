@@ -7,18 +7,18 @@ import '@xterm/xterm/css/xterm.css';
 import { apiClient } from '../utils/api';
 import { isServerUpLike } from '../utils/serverRuntime';
 
-const style = document.createElement('style');
-style.textContent = `
-  .xterm-viewport {
-    overflow-y: auto !important;
-    scrollbar-width: none;
-  }
-  .xterm-viewport::-webkit-scrollbar {
-    width: 0;
-    height: 0;
-  }
-`;
 if (typeof document !== 'undefined') {
+  const style = document.createElement('style');
+  style.textContent = `
+    .xterm-viewport {
+      overflow-y: auto !important;
+      scrollbar-width: none;
+    }
+    .xterm-viewport::-webkit-scrollbar {
+      width: 0;
+      height: 0;
+    }
+  `;
   document.head.appendChild(style);
 }
 
@@ -166,7 +166,7 @@ export function ServerSshTerminal({ serverId, serverStatus }: ServerSshTerminalP
     resizeObserverRef.current.observe(containerRef.current);
   };
 
-  const startSession = async () => {
+  const startSession = async (isCancelled: () => boolean = () => false) => {
     if (!serverId) {
       setError('Missing server id for terminal session.');
       return;
@@ -180,13 +180,23 @@ export function ServerSshTerminal({ serverId, serverStatus }: ServerSshTerminalP
 
     try {
       const { sessionId } = await apiClient.createTerminalSession(serverId);
+      if (isCancelled()) return;
       sessionIdRef.current = sessionId;
       const ws = await apiClient.createAuthenticatedWebSocket();
+      if (isCancelled()) {
+        try {
+          ws.close();
+        } catch {
+          // Ignore close errors after unmount.
+        }
+        return;
+      }
       wsRef.current = ws;
 
       setStatus('connecting');
 
       ws.onmessage = (event) => {
+        if (isCancelled()) return;
         try {
           const message = JSON.parse(event.data);
           if (message.type === 'terminal:attached') {
@@ -215,16 +225,19 @@ export function ServerSshTerminal({ serverId, serverStatus }: ServerSshTerminalP
       };
 
       ws.onerror = () => {
+        if (isCancelled()) return;
         setError('WebSocket error while connecting terminal.');
         setStatus('error');
       };
 
       ws.onclose = () => {
+        if (isCancelled()) return;
         setStatus('closed');
       };
 
       ws.send(JSON.stringify({ type: 'terminal:attach', sessionId }));
     } catch (err: any) {
+      if (isCancelled()) return;
       setError(err?.response?.data?.error || err?.message || 'Failed to create terminal session.');
       setStatus('error');
     }
@@ -232,9 +245,11 @@ export function ServerSshTerminal({ serverId, serverStatus }: ServerSshTerminalP
 
   useEffect(() => {
     if (!disclaimerAccepted) return;
-    startSession();
+    let cancelled = false;
+    void startSession(() => cancelled);
 
     return () => {
+      cancelled = true;
       disconnect();
       teardownTerminal();
     };
