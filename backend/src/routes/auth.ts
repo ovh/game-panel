@@ -6,6 +6,7 @@ import { asNonEmptyString } from './users.js';
 import { sendRouteError } from '../utils/routeErrors.js';
 import { PERMISSIONS } from '../permissions.js';
 import { requireBodyObject } from '../utils/httpValidation.js';
+import { LoginRateLimiter, validateGlobalPermissionsGrant } from './securityHelpers.js';
 
 const router = Router();
 
@@ -32,11 +33,6 @@ function asStringArray(value: unknown): string[] | null {
   return arr;
 }
 
-type LoginRateBucket = {
-  attempts: number[];
-  blockedUntil: number;
-};
-
 function readPositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   if (!raw) return fallback;
@@ -48,8 +44,20 @@ const LOGIN_RATE_WINDOW_MS = readPositiveIntEnv('LOGIN_RATE_WINDOW_MS', 15 * 60_
 const LOGIN_RATE_MAX_ATTEMPTS = readPositiveIntEnv('LOGIN_RATE_MAX_ATTEMPTS', 10);
 const LOGIN_RATE_BLOCK_MS = readPositiveIntEnv('LOGIN_RATE_BLOCK_MS', 15 * 60_000);
 
-const loginRateByIp = new Map<string, LoginRateBucket>();
-const loginRateByIdentifier = new Map<string, LoginRateBucket>();
+// Valid 60-character bcrypt hash (cost 10) for dummy comparison on missing users.
+const DUMMY_PASSWORD_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8dY6J6J6J6J6J6J6J6J6J6J6J6J6J6';
+
+const loginRateLimiter = new LoginRateLimiter({
+  windowMs: LOGIN_RATE_WINDOW_MS,
+  maxAttempts: LOGIN_RATE_MAX_ATTEMPTS,
+  blockMs: LOGIN_RATE_BLOCK_MS,
+});
+
+const changePasswordRateLimiter = new LoginRateLimiter({
+  windowMs: LOGIN_RATE_WINDOW_MS,
+  maxAttempts: LOGIN_RATE_MAX_ATTEMPTS,
+  blockMs: LOGIN_RATE_BLOCK_MS,
+});
 
 function normalizeIp(value: string): string {
   const trimmed = value.trim();
@@ -68,76 +76,32 @@ function getClientIp(req: Request): string {
   return 'unknown';
 }
 
-function getBucket(map: Map<string, LoginRateBucket>, key: string): LoginRateBucket {
-  let bucket = map.get(key);
-  if (!bucket) {
-    bucket = { attempts: [], blockedUntil: 0 };
-    map.set(key, bucket);
-  }
-  return bucket;
-}
-
-function pruneBucket(bucket: LoginRateBucket, now: number): void {
-  const minTs = now - LOGIN_RATE_WINDOW_MS;
-  bucket.attempts = bucket.attempts.filter((ts) => ts >= minTs);
-  if (bucket.blockedUntil <= now) {
-    bucket.blockedUntil = 0;
-  }
-}
-
-function getRetryAfterMs(map: Map<string, LoginRateBucket>, key: string, now: number): number {
-  const bucket = map.get(key);
-  if (!bucket) return 0;
-
-  pruneBucket(bucket, now);
-  return bucket.blockedUntil > now ? bucket.blockedUntil - now : 0;
-}
-
-function registerLoginFailure(map: Map<string, LoginRateBucket>, key: string, now: number): void {
-  const bucket = getBucket(map, key);
-  pruneBucket(bucket, now);
-  bucket.attempts.push(now);
-
-  if (bucket.attempts.length >= LOGIN_RATE_MAX_ATTEMPTS) {
-    bucket.blockedUntil = now + LOGIN_RATE_BLOCK_MS;
-    bucket.attempts = [];
-  }
-}
-
-function clearLoginRate(map: Map<string, LoginRateBucket>, key: string): void {
-  map.delete(key);
-}
-
-function ensureLoginRateLimit(req: Request, res: Response, identifier: string): boolean {
-  const now = Date.now();
-  const ipKey = getClientIp(req);
-  const idKey = identifier.toLowerCase();
-
-  const retryMs = Math.max(
-    getRetryAfterMs(loginRateByIp, ipKey, now),
-    getRetryAfterMs(loginRateByIdentifier, idKey, now)
-  );
-
+function ensureRateLimit(
+  limiter: LoginRateLimiter,
+  req: Request,
+  res: Response,
+  identifier: string,
+  errorMessage: string
+): boolean {
+  const retryMs = limiter.getRetryAfterMs(getClientIp(req), identifier, Date.now());
   if (retryMs <= 0) return true;
 
   const retryAfterSeconds = Math.max(1, Math.ceil(retryMs / 1000));
   res.setHeader('Retry-After', String(retryAfterSeconds));
-  res.status(429).json({ error: 'Too many login attempts', retryAfterSeconds });
+  res.status(429).json({ error: errorMessage, retryAfterSeconds });
   return false;
 }
 
-function noteLoginFailure(req: Request, identifier: string): void {
-  const now = Date.now();
-  const ipKey = getClientIp(req);
-  const idKey = identifier.toLowerCase();
-
-  registerLoginFailure(loginRateByIp, ipKey, now);
-  registerLoginFailure(loginRateByIdentifier, idKey, now);
+function ensureLoginRateLimit(req: Request, res: Response, identifier: string): boolean {
+  return ensureRateLimit(loginRateLimiter, req, res, identifier, 'Too many login attempts');
 }
 
-function clearLoginFailures(req: Request, identifier: string): void {
-  clearLoginRate(loginRateByIdentifier, identifier.toLowerCase());
-  clearLoginRate(loginRateByIp, getClientIp(req));
+function noteLoginFailure(req: Request, identifier: string): void {
+  loginRateLimiter.recordFailure(getClientIp(req), identifier, Date.now());
+}
+
+function clearLoginFailures(identifier: string): void {
+  loginRateLimiter.clearIdentifier(identifier);
 }
 
 // POST /api/auth/register
@@ -145,7 +109,7 @@ router.post(
   '/register',
   authMiddleware,
   requireGlobalPermission(PERMISSIONS.users.manage),
-  async (req: Request, res: Response) => {
+  async (req: AuthenticatedRequest, res: Response) => {
     try {
       const body = requireBodyObject(req.body);
       const username = asNonEmptyString(body.username);
@@ -163,8 +127,17 @@ router.post(
           return res.status(400).json({ error: 'globalPermissions must be an array of strings' });
         }
 
-        if (parsed.includes('*')) {
-          return res.status(400).json({ error: 'Wildcard permission "*" is reserved for root' });
+        const isRoot = Boolean(req.user?.isRoot);
+        const callerPermissions = isRoot
+          ? []
+          : await userRepository.getGlobalPermissions(req.user!.userId);
+        const validation = validateGlobalPermissionsGrant({
+          requested: parsed,
+          isRoot,
+          callerPermissions,
+        });
+        if (!validation.ok) {
+          return res.status(validation.status).json({ error: validation.error });
         }
 
         globalPermissions = parsed;
@@ -245,22 +218,18 @@ router.post('/login', async (req: Request, res: Response) => {
 
     const user = await userRepository.findByUsername(normalizedIdentifier);
     if (!user) {
+      await comparePasswords(password, DUMMY_PASSWORD_HASH);
       noteLoginFailure(req, normalizedIdentifier);
       return res.status(401).json({ error: 'Invalid credentials' });
-    }
-
-    if (!user.is_enabled) {
-      noteLoginFailure(req, normalizedIdentifier);
-      return res.status(403).json({ error: 'Account disabled' });
     }
 
     const validPassword = await comparePasswords(password, user.password_hash);
-    if (!validPassword) {
+    if (!validPassword || !user.is_enabled) {
       noteLoginFailure(req, normalizedIdentifier);
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    clearLoginFailures(req, normalizedIdentifier);
+    clearLoginFailures(normalizedIdentifier);
 
     const token = generateToken({
       userId: user.id,
@@ -341,6 +310,11 @@ router.get('/me', authMiddleware, async (req: AuthenticatedRequest, res: Respons
 // POST /api/auth/change-password
 router.post('/change-password', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
   try {
+    const rateId = `user:${req.user!.userId}`;
+    if (!ensureRateLimit(changePasswordRateLimiter, req, res, rateId, 'Too many password change attempts')) {
+      return;
+    }
+
     const body = requireBodyObject(req.body);
     const currentPassword = asNonEmptyString(body.currentPassword);
     const newPassword = asNonEmptyString(body.newPassword);
@@ -369,8 +343,11 @@ router.post('/change-password', authMiddleware, async (req: AuthenticatedRequest
 
     const validPassword = await comparePasswords(currentPassword, user.password_hash);
     if (!validPassword) {
+      changePasswordRateLimiter.recordFailure(getClientIp(req), rateId, Date.now());
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
+
+    changePasswordRateLimiter.clearIdentifier(rateId);
 
     const newPasswordHash = await hashPassword(newPassword);
     await userRepository.updatePassword(req.user!.userId, newPasswordHash);
