@@ -24,6 +24,11 @@ is_truthy() {
 
 require_env() {
   ENV_NAME="$1"
+  case "${ENV_NAME}" in
+    ""|[!A-Za-z_]*|*[!A-Za-z0-9_]*)
+      die "Invalid environment variable name: ${ENV_NAME}"
+      ;;
+  esac
   eval "ENV_VALUE=\${${ENV_NAME}:-}"
 
   if [ -z "${ENV_VALUE}" ]; then

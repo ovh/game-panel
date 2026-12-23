@@ -28,6 +28,14 @@ if ! declare -F is_true >/dev/null 2>&1; then
   }
 fi
 
+if ! declare -F assert_safe_rm_target >/dev/null 2>&1; then
+  assert_safe_rm_target() {
+    local target="$1"
+    [[ -n "$target" && "$target" == /* && "$target" != "/" && "$target" != "." && "$target" != ".." ]] || \
+      die "Refusing to remove unsafe path: '$target'"
+  }
+fi
+
 update_canonical_path() {
   local path="$1"
   if [[ -d "$path" ]]; then
@@ -106,7 +114,8 @@ prepare_repo_checkout() {
 
   mkdir -p "$REPO_DIR"
   if [[ ! -d "$REPO_DIR/.git" ]]; then
-    rm -rf "$REPO_DIR"
+    assert_safe_rm_target "$REPO_DIR"
+    rm -rf -- "$REPO_DIR"
     git clone --no-checkout "$repo_url" "$REPO_DIR"
   else
     git -C "$REPO_DIR" remote set-url origin "$repo_url"
@@ -145,7 +154,8 @@ restore_backup_unit() {
   [[ -d "$unit" ]] || die "Backup unit not found: $unit"
   [[ -f "$unit/data.tar.gz" ]] || die "Backup unit is missing data.tar.gz: $unit"
 
-  rm -rf "$DATA_DIR"
+  assert_safe_rm_target "$DATA_DIR"
+  rm -rf -- "$DATA_DIR"
   tar -C "$APP_ROOT" -xzf "$unit/data.tar.gz"
 
   if [[ -f "$unit/.env" ]]; then
@@ -181,7 +191,8 @@ prune_backups() {
   while IFS= read -r entry; do
     n=$((n + 1))
     if [[ "$n" -gt "$keep" ]]; then
-      rm -rf "$entry"
+      assert_safe_rm_target "$entry"
+      rm -rf -- "$entry"
     fi
   done < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d ! -name logs | sort -r)
 
@@ -210,7 +221,11 @@ sync_project_sources() {
   log "Syncing project sources to $APP_SOURCE_DIR..."
   mkdir -p "$APP_SOURCE_DIR"
 
-  rm -rf \
+  local subdir=""
+  for subdir in "$APP_SOURCE_DIR/backend" "$APP_SOURCE_DIR/frontend" "$APP_SOURCE_DIR/deploy"; do
+    assert_safe_rm_target "$subdir"
+  done
+  rm -rf -- \
     "$APP_SOURCE_DIR/backend" \
     "$APP_SOURCE_DIR/frontend" \
     "$APP_SOURCE_DIR/deploy"
