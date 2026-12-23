@@ -35,30 +35,34 @@ set_env_value() {
   local key="$1"
   local value="$2"
   local escaped_value=""
-  local tmp_file=""
 
   escaped_value="$(escape_env_value "$value")"
-  tmp_file="$(mktemp)"
 
-  awk -v key="$key" -v value="$escaped_value" '
-    BEGIN { updated = 0 }
-    index($0, key "=") == 1 {
-      if (updated == 0) {
-        print key "=" value
-        updated = 1
-      }
-      next
-    }
-    { print }
-    END {
-      if (updated == 0) {
-        print key "=" value
-      }
-    }
-  ' "$ENV_FILE" >"$tmp_file"
+  (
+    local tmp_file=""
+    umask 077
+    tmp_file="$(mktemp)"
+    trap 'rm -f -- "${tmp_file:-}"' EXIT
 
-  cat "$tmp_file" >"$ENV_FILE"
-  rm -f "$tmp_file"
+    awk -v key="$key" -v value="$escaped_value" '
+      BEGIN { updated = 0 }
+      index($0, key "=") == 1 {
+        if (updated == 0) {
+          print key "=" value
+          updated = 1
+        }
+        next
+      }
+      { print }
+      END {
+        if (updated == 0) {
+          print key "=" value
+        }
+      }
+    ' "$ENV_FILE" >"$tmp_file"
+
+    cat "$tmp_file" >"$ENV_FILE"
+  )
 }
 
 generate_secret() {

@@ -16,11 +16,9 @@ escape_env_value() {
 INSTALL_LOG_FILE="${GP_INSTALL_LOG_FILE:-/var/log/ovh-gamepanel-install.log}"
 INSTALL_LOG_ACTIVE=0
 INSTALL_FAIL_LINE=""
-INSTALL_FAIL_CMD=""
 
 on_install_err() {
   INSTALL_FAIL_LINE="$1"
-  INSTALL_FAIL_CMD="$2"
 }
 
 on_install_exit() {
@@ -28,9 +26,9 @@ on_install_exit() {
   [ "$INSTALL_LOG_ACTIVE" -eq 1 ] || return 0
   if [ "$code" -eq 0 ]; then
     printf '[OK] install completed %s\n' "$(date -u +%FT%TZ)" >>"$INSTALL_LOG_FILE"
-  elif [ -n "$INSTALL_FAIL_CMD" ]; then
-    printf '[FAILED] install aborted %s at line %s (exit %s): %s\n' \
-      "$(date -u +%FT%TZ)" "$INSTALL_FAIL_LINE" "$code" "$INSTALL_FAIL_CMD" >>"$INSTALL_LOG_FILE"
+  elif [ -n "$INSTALL_FAIL_LINE" ]; then
+    printf '[FAILED] install aborted %s at line %s (exit %s)\n' \
+      "$(date -u +%FT%TZ)" "$INSTALL_FAIL_LINE" "$code" >>"$INSTALL_LOG_FILE"
   else
     printf '[FAILED] install aborted %s (exit %s)\n' \
       "$(date -u +%FT%TZ)" "$code" >>"$INSTALL_LOG_FILE"
@@ -38,7 +36,7 @@ on_install_exit() {
 }
 
 setup_install_logging() {
-  if { : >>"$INSTALL_LOG_FILE"; } 2>/dev/null; then
+  if { (umask 077 && : >>"$INSTALL_LOG_FILE") && chmod 0600 "$INSTALL_LOG_FILE"; } 2>/dev/null; then
     INSTALL_LOG_ACTIVE=1
     printf '===== install started %s (v%s) =====\n' "$(date -u +%FT%TZ)" "${APP_VERSION:-unknown}" >>"$INSTALL_LOG_FILE"
     exec > >(tee -a "$INSTALL_LOG_FILE") 2>&1
@@ -46,7 +44,7 @@ setup_install_logging() {
   else
     warn "Could not open $INSTALL_LOG_FILE; continuing without a file log."
   fi
-  trap 'on_install_err "$LINENO" "$BASH_COMMAND"' ERR
+  trap 'on_install_err "$LINENO"' ERR
   trap on_install_exit EXIT
 }
 
@@ -450,9 +448,19 @@ create_runtime_dirs() {
   install -d -m 0755 -o root -g "$APP_GROUP" "$SERVERS_DIR"
 }
 
+assert_safe_rm_target() {
+  local target="$1"
+  [[ -n "$target" && "$target" == /* && "$target" != "/" && "$target" != "." && "$target" != ".." ]] || \
+    die "Refusing to remove unsafe path: '$target'"
+}
+
 sync_project_sources() {
   log "Syncing project sources to $APP_SOURCE_DIR..."
-  rm -rf \
+  local subdir=""
+  for subdir in "$APP_SOURCE_DIR/backend" "$APP_SOURCE_DIR/frontend" "$APP_SOURCE_DIR/deploy"; do
+    assert_safe_rm_target "$subdir"
+  done
+  rm -rf -- \
     "$APP_SOURCE_DIR/backend" \
     "$APP_SOURCE_DIR/frontend" \
     "$APP_SOURCE_DIR/deploy"
@@ -496,8 +504,16 @@ write_env_file() {
   local instance_id="$2"
   local instance_secret="$3"
   local telemetry_enabled="$4"
+  local env_dir=""
 
-  cat >"$ENV_FILE" <<EOF
+  env_dir="$(dirname "$ENV_FILE")"
+  (
+    local tmp_file=""
+    umask 077
+    tmp_file="$(mktemp "${env_dir}/.env.XXXXXX")"
+    trap 'rm -f -- "${tmp_file:-}"' EXIT
+
+    cat >"$tmp_file" <<EOF
 PORT=3001
 DOMAIN=$(escape_env_value "$DOMAIN")
 LETSENCRYPT_EMAIL=$(escape_env_value "$LETSENCRYPT_EMAIL")
@@ -516,8 +532,11 @@ VITE_DB_API_BASE_URL=$(escape_env_value "$DB_API_BASE_URL")
 COMPOSE_PROJECT_NAME=$(escape_env_value "$COMPOSE_PROJECT_NAME")
 EOF
 
-  chown root:"$APP_GROUP" "$ENV_FILE"
-  chmod 0640 "$ENV_FILE"
+    chown root:"$APP_GROUP" "$tmp_file"
+    chmod 0640 "$tmp_file"
+    mv -f -- "$tmp_file" "$ENV_FILE"
+    tmp_file=""
+  )
 }
 
 write_compose_file() {

@@ -175,11 +175,13 @@ volumes:
   letsencrypt:
 COMPOSE_TEMPLATE
 
-  sed -i \
-    -e "s#__TRAEFIK_IMAGE__#${TRAEFIK_IMAGE}#g" \
-    -e "s#__EDGE_NETWORK__#${EDGE_NETWORK}#g" \
-    -e "s#__GAMES_NETWORK__#${GAMES_NETWORK}#g" \
-    "$tmp_file"
+  local tpl=""
+  tpl="$(<"$tmp_file")"
+  shopt -u patsub_replacement 2>/dev/null || true
+  tpl="${tpl//__TRAEFIK_IMAGE__/$TRAEFIK_IMAGE}"
+  tpl="${tpl//__EDGE_NETWORK__/$EDGE_NETWORK}"
+  tpl="${tpl//__GAMES_NETWORK__/$GAMES_NETWORK}"
+  printf '%s\n' "$tpl" >"$tmp_file"
 
   chown "root:${APP_GROUP}" "$tmp_file" 2>/dev/null || warn "Could not set the ${APP_GROUP} group on the compose file."
   chmod 0644 "$tmp_file"
