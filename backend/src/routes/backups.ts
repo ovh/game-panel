@@ -2,7 +2,7 @@ import { Router, type Response } from 'express';
 import { type AuthenticatedRequest, requireServerPermission } from '../middleware/auth.js';
 import { getBackupSettings, setBackupSettings } from '../services/backupSettings.js';
 import { listServerFiles, resolveServerPath } from '../services/fileExplorer.js';
-import { ensureIsDir, ensureIsFile, getBasenameFromApiPath, guessContentTypeByName } from '../utils/fsBrowser.js';
+import { contentDispositionAttachment, ensureIsDir, ensureIsFile, getBasenameFromApiPath, guessContentTypeByName } from '../utils/fsBrowser.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { getServerOrThrow } from '../services/servers.js';
@@ -146,7 +146,7 @@ router.get('/file', requireServerPermission(PERMISSIONS.backups.download), async
             });
 
             res.setHeader('Content-Type', 'application/zip');
-            res.setHeader('Content-Disposition', `attachment; filename="${target.filename}"`);
+            res.setHeader('Content-Disposition', contentDispositionAttachment(target.filename));
             await streamDirectoryZip({ target, output: res });
             return;
         }
@@ -163,7 +163,7 @@ router.get('/file', requireServerPermission(PERMISSIONS.backups.download), async
             if (members.length === 0) return res.status(404).json({ error: 'Backup not found' });
 
             res.setHeader('Content-Type', 'application/zip');
-            res.setHeader('Content-Disposition', `attachment; filename="${backupName}.zip"`);
+            res.setHeader('Content-Disposition', contentDispositionAttachment(`${backupName}.zip`));
             await streamFilesZip({
                 files: members.map((m) => ({ absPath: m.absPath, rootDir: m.rootDir, zipName: m.name })),
                 output: res,

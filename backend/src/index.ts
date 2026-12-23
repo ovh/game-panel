@@ -31,7 +31,7 @@ const API_BODY_LIMIT = '2mb';
 
 const app: Application = express();
 const httpServer = createServer(app);
-const wss = new WebSocketServer({ server: httpServer });
+const wss = new WebSocketServer({ server: httpServer, maxPayload: 1024 * 1024 });
 
 function toOrigin(value: string): string | null {
   try {
@@ -63,7 +63,7 @@ const corsOptions: CorsOptions = {
     const isAllowed = !!requestOrigin && allowedOrigins.has(requestOrigin);
 
     if (isAllowed) return callback(null, true);
-    return callback(new Error('CORS not allowed'));
+    return callback(null, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],

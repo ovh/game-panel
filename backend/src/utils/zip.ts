@@ -1,6 +1,7 @@
 import { createWriteStream } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import yauzl from 'yauzl';
 
 function openZip(zipPath: string): Promise<yauzl.ZipFile> {
@@ -23,14 +24,43 @@ function openReadStream(zipfile: yauzl.ZipFile, entry: yauzl.Entry): Promise<Nod
     });
 }
 
-function pipeToFile(stream: NodeJS.ReadableStream, destination: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-        const output = createWriteStream(destination, { mode: 0o600 });
-        stream.on('error', reject);
-        output.on('error', reject);
-        output.on('finish', resolve);
-        stream.pipe(output);
-    });
+function isSymlinkEntry(entry: yauzl.Entry): boolean {
+    const unixMode = (entry.externalFileAttributes >>> 16) & 0o170000;
+    return unixMode === 0o120000;
+}
+
+async function pipeToFile(stream: NodeJS.ReadableStream, destination: string): Promise<void> {
+    await pipeline(stream, createWriteStream(destination, { mode: 0o600 }));
+}
+
+function assertRealPathInsideRoot(destReal: string, targetReal: string, entryName: string): void {
+    const prefix = destReal.endsWith(path.sep) ? destReal : `${destReal}${path.sep}`;
+    if (targetReal !== destReal && !targetReal.startsWith(prefix)) {
+        throw new Error(`Refusing zip entry escaping destination via symlink: ${entryName}`);
+    }
+}
+
+async function ensureExistingAncestorsInsideRoot(destinationDir: string, targetPath: string, entryName: string): Promise<string> {
+    const destReal = await fs.realpath(destinationDir);
+    const destResolved = path.resolve(destinationDir);
+    let current = path.resolve(targetPath);
+
+    while (current !== destResolved && current.startsWith(destResolved + path.sep)) {
+        const exists = await fs.lstat(current).catch((err: NodeJS.ErrnoException) => {
+            if (err?.code === 'ENOENT') return null;
+            throw err;
+        });
+        if (exists) {
+            const currentReal = await fs.realpath(current);
+            assertRealPathInsideRoot(destReal, currentReal, entryName);
+            return destReal;
+        }
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        current = parent;
+    }
+
+    return destReal;
 }
 
 function resolveZipEntry(destinationDir: string, fileName: string): string {
@@ -57,16 +87,26 @@ export async function extractZip(zipPath: string, destinationDir: string): Promi
 
         zipfile.on('entry', async (entry) => {
             try {
-                const resolved = resolveZipEntry(destinationDir, entry.fileName);
-                const isDirectory = /\/$/.test(entry.fileName);
-
-                if (isDirectory) {
-                    await fs.mkdir(resolved, { recursive: true });
+                if (isSymlinkEntry(entry)) {
                     zipfile.readEntry();
                     return;
                 }
 
-                await fs.mkdir(path.dirname(resolved), { recursive: true });
+                const resolved = resolveZipEntry(destinationDir, entry.fileName);
+                const isDirectory = /\/$/.test(entry.fileName);
+
+                if (isDirectory) {
+                    const destReal = await ensureExistingAncestorsInsideRoot(destinationDir, resolved, entry.fileName);
+                    await fs.mkdir(resolved, { recursive: true });
+                    assertRealPathInsideRoot(destReal, await fs.realpath(resolved), entry.fileName);
+                    zipfile.readEntry();
+                    return;
+                }
+
+                const parentDir = path.dirname(resolved);
+                const destReal = await ensureExistingAncestorsInsideRoot(destinationDir, resolved, entry.fileName);
+                await fs.mkdir(parentDir, { recursive: true });
+                assertRealPathInsideRoot(destReal, await fs.realpath(parentDir), entry.fileName);
                 const stream = await openReadStream(zipfile, entry);
                 await pipeToFile(stream, resolved);
                 zipfile.readEntry();
@@ -90,12 +130,14 @@ export async function extractSingleZipEntry(zipPath: string, entryName: string, 
 
         zipfile.on('entry', async (entry) => {
             try {
-                if (entry.fileName !== entryName) {
+                if (entry.fileName !== entryName || isSymlinkEntry(entry)) {
                     zipfile.readEntry();
                     return;
                 }
 
                 const destination = resolveZipEntry(destinationDir, path.basename(entry.fileName));
+                const destReal = await ensureExistingAncestorsInsideRoot(destinationDir, destination, entry.fileName);
+                assertRealPathInsideRoot(destReal, await fs.realpath(path.dirname(destination)), entry.fileName);
                 const stream = await openReadStream(zipfile, entry);
                 await pipeToFile(stream, destination);
                 zipfile.close();

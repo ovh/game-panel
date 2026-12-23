@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "tsx watch -r dotenv/config src/index.ts",
     "build": "tsc",
-    "start": "node --import dotenv/config dist/index.js"
+    "start": "node --import dotenv/config dist/index.js",
+    "test": "tsx --test --test-timeout=30000 \"src/**/*.test.ts\""
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
