@@ -126,11 +126,15 @@ function normalizeSteps(value: unknown, fieldName: 'pre' | 'post'): ScheduledTas
         }
 
         if (raw.type === 'sleep') {
-            const seconds = Number(raw.seconds);
-            if (!Number.isInteger(seconds) || seconds < 0 || seconds > MAX_SLEEP_SECONDS) {
+            if (
+                typeof raw.seconds !== 'number' ||
+                !Number.isInteger(raw.seconds) ||
+                raw.seconds < 0 ||
+                raw.seconds > MAX_SLEEP_SECONDS
+            ) {
                 throw Object.assign(new Error(`payload.${fieldName}[${index}].seconds must be between 0 and ${MAX_SLEEP_SECONDS}`), { statusCode: 400 });
             }
-            return { type: 'sleep', seconds };
+            return { type: 'sleep', seconds: raw.seconds };
         }
 
         throw Object.assign(new Error(`payload.${fieldName}[${index}].type is invalid`), { statusCode: 400 });
@@ -505,7 +509,16 @@ export async function runDueScheduledTasks(): Promise<void> {
 
     try {
         const due = await scheduledTaskRepository.listDue(nowIso(), 20);
-        await Promise.all(due.map((row) => executeScheduledTask(row)));
+        for (const row of due) {
+            if (runningTasks.has(row.id)) continue;
+            void executeScheduledTask(row).catch((error) => {
+                logError('SERVICE:SCHEDULED_TASKS:DISPATCH', error, {
+                    taskId: row.id,
+                    serverId: row.server_id,
+                    type: row.type,
+                });
+            });
+        }
     } finally {
         runnerTickRunning = false;
     }

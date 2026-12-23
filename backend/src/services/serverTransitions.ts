@@ -27,6 +27,17 @@ export const POWER_TRANSITION_TIMEOUT_MS = 3 * 60_000;
 export const RESTART_HEALTH_POLL_DELAY_MS = 15_000;
 
 const activeTransitions = new Map<number, ActiveServerTransition>();
+const transitionGenerations = new Map<number, number>();
+
+function bumpTransitionGeneration(serverId: number): number {
+    const next = (transitionGenerations.get(serverId) ?? 0) + 1;
+    transitionGenerations.set(serverId, next);
+    return next;
+}
+
+function getTransitionGeneration(serverId: number): number {
+    return transitionGenerations.get(serverId) ?? 0;
+}
 
 function clearTransitionHandles(serverId: number): void {
     const current = activeTransitions.get(serverId);
@@ -143,6 +154,7 @@ export async function beginServerTransition(
     }
 ): Promise<void> {
     clearTransitionHandles(serverId);
+    const generation = bumpTransitionGeneration(serverId);
 
     const timeoutHandle = setTimeout(() => {
         void handleTransitionTimeout(serverId);
@@ -158,7 +170,14 @@ export async function beginServerTransition(
     });
 
     if (opts.writeStatus !== false) {
-        await serverRepository.updateStatus(serverId, status);
+        try {
+            await serverRepository.updateStatus(serverId, status);
+        } catch (error) {
+            if (getTransitionGeneration(serverId) === generation) {
+                clearTransitionHandles(serverId);
+            }
+            throw error;
+        }
     }
 
     let healthPollStartHandle: NodeJS.Timeout | null = null;
@@ -191,10 +210,17 @@ export function clearServerTransition(serverId: number): void {
     clearTransitionHandles(serverId);
 }
 
+export function clearAllServerTransitions(): void {
+    for (const serverId of Array.from(activeTransitions.keys())) {
+        clearTransitionHandles(serverId);
+    }
+}
+
 export async function completeServerTransition(
     serverId: number,
     finalStatus: Extract<ServerStatus, 'running' | 'stopped' | 'unhealthy'>
 ): Promise<void> {
+    bumpTransitionGeneration(serverId);
     clearTransitionHandles(serverId);
     await serverRepository.updateStatusIfChanged(serverId, finalStatus);
 }
@@ -259,12 +285,17 @@ function mapRuntimeToServerStatus(params: {
 
 export async function reconcileServerStatus(serverId: number): Promise<ServerStatus | null> {
     const activeTransitionStatus = activeTransitions.get(serverId)?.status ?? null;
+    const startGeneration = getTransitionGeneration(serverId);
     clearTransitionHandles(serverId);
 
     const server = await serverRepository.findById(serverId);
     if (!server) return null;
 
     const runtime = await inspectServerRuntime(serverId);
+
+    if (getTransitionGeneration(serverId) !== startGeneration || activeTransitions.has(serverId)) {
+        return null;
+    }
 
     if (!runtime) {
         const nextStatus: ServerStatus = 'stopped';

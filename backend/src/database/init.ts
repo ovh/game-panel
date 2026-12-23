@@ -35,6 +35,8 @@ async function openAndInitialize(): Promise<Database> {
   });
 
   await database.exec('PRAGMA foreign_keys = ON');
+  await database.exec('PRAGMA journal_mode = WAL');
+  await database.exec('PRAGMA busy_timeout = 5000');
 
   const freshDatabase = await isFreshDatabase(database);
   await ensureSchemaMigrationsTable(database);
@@ -56,6 +58,9 @@ export async function getDatabase(): Promise<Database> {
 }
 
 export async function closeDatabase(): Promise<void> {
+  if (initializing) {
+    await initializing.catch(() => undefined);
+  }
   if (!db) return;
 
   await db.close();
@@ -111,7 +116,7 @@ async function markBundledMigrationsAsApplied(database: Database): Promise<void>
 
     await database.exec('COMMIT');
   } catch (error) {
-    await database.exec('ROLLBACK');
+    await database.exec('ROLLBACK').catch(() => undefined);
     throw error;
   }
 }
@@ -128,7 +133,7 @@ async function runPendingMigrations(database: Database): Promise<void> {
       await insertAppliedMigration(database, migration);
       await database.exec('COMMIT');
     } catch (error) {
-      await database.exec('ROLLBACK');
+      await database.exec('ROLLBACK').catch(() => undefined);
       throw error;
     }
   }
@@ -442,7 +447,7 @@ async function createSchema(database: Database): Promise<void> {
     await database.exec('COMMIT');
     logInfo('DATABASE', 'Database schema ready');
   } catch (err) {
-    await database.exec('ROLLBACK');
+    await database.exec('ROLLBACK').catch(() => undefined);
     throw err;
   }
 }
