@@ -129,6 +129,51 @@ export async function userHasServerPermission(
   return perms.includes('*') || perms.includes(permission);
 }
 
+export async function userHasServerAccess(
+  user: { userId?: number; isRoot?: boolean } | undefined,
+  serverId: number
+): Promise<boolean> {
+  if (!user?.userId) return false;
+  if (user.isRoot) return true;
+
+  const globalPerms = await userRepository.getGlobalPermissions(user.userId);
+  if (globalPerms.includes('*')) return true;
+
+  const perms = await serverMemberRepository.getUserServerPermissions(serverId, user.userId);
+  return perms.length > 0;
+}
+
+export async function buildServerAccessVisibility(
+  user: { userId?: number; isRoot?: boolean } | undefined
+): Promise<(serverId: number) => boolean> {
+  if (user?.isRoot) return () => true;
+  if (!user?.userId) return () => false;
+
+  const globalPerms = await userRepository.getGlobalPermissions(user.userId);
+  if (globalPerms.includes('*')) return () => true;
+
+  const memberships = (await serverMemberRepository.listByUser(user.userId)) as Array<{
+    server_id: number;
+    permissions_json: string;
+  }>;
+
+  const allowed = new Set<number>();
+  for (const membership of memberships) {
+    let perms: string[] = [];
+    try {
+      const parsed = JSON.parse(membership.permissions_json ?? '[]');
+      if (Array.isArray(parsed)) perms = parsed.filter((x) => typeof x === 'string');
+    } catch {
+      // Treat unparseable permissions as none.
+    }
+    if (perms.length > 0) {
+      allowed.add(membership.server_id);
+    }
+  }
+
+  return (serverId: number) => allowed.has(serverId);
+}
+
 export async function buildServerPermissionVisibility(
   user: { userId?: number; isRoot?: boolean } | undefined,
   permission: string
