@@ -21,6 +21,8 @@ import { nowIso } from '../utils/time.js';
 export const SMALL_UPLOAD_LIMIT_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_UPLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
 export const MAX_UPLOAD_CHUNK_SIZE_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_MAX_EXTRACT_BYTES = 10 * 1024 * 1024 * 1024;
+export const DEFAULT_MAX_EXTRACT_ENTRIES = 50_000;
 export const FILE_TRANSFER_FINISHED_RETENTION_MS = 60 * 60_000;
 const FILE_TRANSFER_CLEANUP_INTERVAL_MS = 10 * 60_000;
 const MAX_RELATIVE_PATH_LENGTH = 1024;
@@ -200,11 +202,28 @@ async function safeChown(serverId: number, targetPath: string): Promise<void> {
     await fs.chown(targetPath, ownership.uid, ownership.gid).catch(() => undefined);
 }
 
+async function assertExistingAncestorsInsideRoot(targetPath: string, rootDir: string): Promise<void> {
+    const rootResolved = path.resolve(rootDir);
+    let current = path.resolve(targetPath);
+
+    while (current !== rootResolved && current.startsWith(rootResolved + path.sep)) {
+        const exists = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+            if (error?.code === 'ENOENT') return null;
+            throw error;
+        });
+        if (exists) {
+            await ensureResolvedPathInsideRoot(current, rootDir);
+            return;
+        }
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        current = parent;
+    }
+}
+
 async function ensureParentDirsWithOwnership(serverId: number, rootDir: string, targetPath: string): Promise<void> {
     const parent = path.dirname(targetPath);
-    await ensureResolvedPathInsideRoot(parent, rootDir).catch(async (error: any) => {
-        if (error?.statusCode !== 404) throw error;
-    });
+    await assertExistingAncestorsInsideRoot(parent, rootDir);
 
     await fs.mkdir(parent, { recursive: true });
     await ensureResolvedPathInsideRoot(parent, rootDir);
@@ -345,13 +364,19 @@ async function getChunkJob(serverId: number, jobId: number): Promise<FileTransfe
 }
 
 export async function receiveUploadChunk(input: UploadChunkInput) {
-    if (input.chunkIndex < 0 || input.chunkIndex >= input.totalChunks || input.totalChunks < 1) {
+    if (
+        !Number.isInteger(input.chunkIndex) ||
+        !Number.isInteger(input.totalChunks) ||
+        input.chunkIndex < 0 ||
+        input.chunkIndex >= input.totalChunks ||
+        input.totalChunks < 1
+    ) {
         throw Object.assign(new Error('Invalid chunk index'), { statusCode: 400 });
     }
     if (input.contentLength < 0 || input.contentLength > MAX_UPLOAD_CHUNK_SIZE_BYTES) {
         throw Object.assign(new Error('Chunk is too large'), { statusCode: 413 });
     }
-    if (input.fileSize < 0) {
+    if (!Number.isInteger(input.fileSize) || input.fileSize < 0) {
         throw Object.assign(new Error('Invalid file size'), { statusCode: 400 });
     }
 
@@ -423,14 +448,19 @@ export async function receiveUploadChunk(input: UploadChunkInput) {
     const tempTarget = `${target.absPath}.upload-${crypto.randomUUID()}`;
     try {
         const out = createWriteStream(tempTarget, { flags: 'w' });
-        for (let index = 0; index < input.totalChunks; index += 1) {
-            await pipeline(createReadStream(path.join(chunksDir, `${index}.part`)), out, { end: false });
+        try {
+            for (let index = 0; index < input.totalChunks; index += 1) {
+                await pipeline(createReadStream(path.join(chunksDir, `${index}.part`)), out, { end: false });
+            }
+            out.end();
+            await new Promise<void>((resolve, reject) => {
+                out.on('finish', resolve);
+                out.on('error', reject);
+            });
+        } catch (streamError) {
+            out.destroy();
+            throw streamError;
         }
-        out.end();
-        await new Promise<void>((resolve, reject) => {
-            out.on('finish', resolve);
-            out.on('error', reject);
-        });
 
         const finalStat = await fs.stat(tempTarget);
         if (finalStat.size !== input.fileSize) {
@@ -661,12 +691,29 @@ export function parseUploadQuery(query: Record<string, unknown>) {
     };
 }
 
+function parseRequiredInt(value: unknown, fieldName: string): number {
+    if (typeof value === 'number') {
+        if (!Number.isInteger(value)) {
+            throw Object.assign(new Error(`${fieldName} must be an integer`), { statusCode: 400 });
+        }
+        return value;
+    }
+    if (typeof value !== 'string' || !/^-?\d+$/.test(value.trim())) {
+        throw Object.assign(new Error(`${fieldName} must be an integer`), { statusCode: 400 });
+    }
+    const parsed = Number(value.trim());
+    if (!Number.isSafeInteger(parsed)) {
+        throw Object.assign(new Error(`${fieldName} must be an integer`), { statusCode: 400 });
+    }
+    return parsed;
+}
+
 export function parseChunkQuery(query: Record<string, unknown>) {
     return {
         relativePath: typeof query.relativePath === 'string' ? query.relativePath : '',
-        chunkIndex: Number.parseInt(String(query.chunkIndex ?? ''), 10),
-        totalChunks: Number.parseInt(String(query.totalChunks ?? ''), 10),
-        fileSize: Number.parseInt(String(query.fileSize ?? ''), 10),
+        chunkIndex: parseRequiredInt(query.chunkIndex, 'chunkIndex'),
+        totalChunks: parseRequiredInt(query.totalChunks, 'totalChunks'),
+        fileSize: parseRequiredInt(query.fileSize, 'fileSize'),
     };
 }
 
@@ -698,13 +745,15 @@ function resolveExtractTarget(destDir: string, entryName: string): string {
     return abs;
 }
 
-async function ensureExtractDir(
+export async function ensureExtractDir(
     serverId: number,
     dirAbs: string,
     destDir: string,
     chowned: Set<string>
 ): Promise<void> {
+    await assertExistingAncestorsInsideRoot(dirAbs, destDir);
     await fs.mkdir(dirAbs, { recursive: true });
+    await ensureResolvedPathInsideRoot(dirAbs, destDir);
     let current = dirAbs;
     const stop = path.resolve(destDir);
     while (current !== stop && current.startsWith(stop) && !chowned.has(current)) {
@@ -716,11 +765,12 @@ async function ensureExtractDir(
     }
 }
 
-async function writeExtractedFile(params: {
+export async function writeExtractedFile(params: {
     serverId: number;
     stream: Readable;
     destination: string;
     overwrite: boolean;
+    maxBytes?: number;
 }): Promise<number> {
     await assertTargetWritable(params.destination, params.overwrite);
     const temp = `${params.destination}.extract-${crypto.randomUUID()}`;
@@ -728,6 +778,9 @@ async function writeExtractedFile(params: {
     try {
         params.stream.on('data', (chunk: Buffer) => {
             written += chunk.length;
+            if (params.maxBytes !== undefined && written > params.maxBytes) {
+                params.stream.destroy(Object.assign(new Error('Archive exceeds maximum extracted size'), { statusCode: 413 }));
+            }
         });
         await pipeline(params.stream, createWriteStream(temp, { flags: 'w' }));
         await fs.rename(temp, params.destination);
@@ -779,50 +832,104 @@ function extractZipEntries(archiveAbs: string, onEntry: ExtractEntryHandler): Pr
     });
 }
 
-function extractTarEntries(
+async function extractTarEntries(
     archiveAbs: string,
     gzipped: boolean,
     onEntry: ExtractEntryHandler
 ): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-        const extract = createTarExtract();
+    const extract = createTarExtract();
+    let handlerError: unknown = null;
 
-        extract.on('entry', (header, stream, next) => {
-            void (async () => {
-                const name = header.name;
-                if (header.type === 'symlink' || header.type === 'link') {
-                    stream.resume();
-                    await onEntry({ name, isDir: false, isSymlink: true, stream: null });
-                    return;
-                }
-                if (header.type === 'directory') {
-                    stream.resume();
-                    await onEntry({ name, isDir: true, isSymlink: false, stream: null });
-                    return;
-                }
-                if (header.type !== 'file') {
-                    stream.resume();
-                    return;
-                }
-                await onEntry({ name, isDir: false, isSymlink: false, stream });
-            })().then(() => next(), (error) => {
+    extract.on('entry', (header, stream, next) => {
+        void (async () => {
+            const name = header.name;
+            if (header.type === 'symlink' || header.type === 'link') {
                 stream.resume();
-                reject(error);
-            });
-        });
-        extract.on('finish', resolve);
-        extract.on('error', reject);
-
-        const source = createReadStream(archiveAbs);
-        source.on('error', reject);
-        if (gzipped) {
-            const gunzip = createGunzip();
-            gunzip.on('error', reject);
-            source.pipe(gunzip).pipe(extract);
-        } else {
-            source.pipe(extract);
-        }
+                await onEntry({ name, isDir: false, isSymlink: true, stream: null });
+                return;
+            }
+            if (header.type === 'directory') {
+                stream.resume();
+                await onEntry({ name, isDir: true, isSymlink: false, stream: null });
+                return;
+            }
+            if (header.type !== 'file') {
+                stream.resume();
+                return;
+            }
+            await onEntry({ name, isDir: false, isSymlink: false, stream });
+        })().then(
+            () => next(),
+            (error) => {
+                handlerError = error;
+                stream.resume();
+                next(error instanceof Error ? error : new Error(String(error)));
+            }
+        );
     });
+
+    const source = createReadStream(archiveAbs);
+    try {
+        if (gzipped) {
+            await pipeline(source, createGunzip(), extract);
+        } else {
+            await pipeline(source, extract);
+        }
+    } catch (error) {
+        throw handlerError ?? error;
+    }
+}
+
+export function createSafeExtractEntryHandler(params: {
+    serverId: number;
+    destDir: string;
+    overwrite: boolean;
+    maxBytes?: number;
+    maxEntries?: number;
+    onProgress?: (stats: { completedFiles: number; transferredBytes: number }) => Promise<void>;
+}): ExtractEntryHandler {
+    const maxBytes = params.maxBytes ?? DEFAULT_MAX_EXTRACT_BYTES;
+    const maxEntries = params.maxEntries ?? DEFAULT_MAX_EXTRACT_ENTRIES;
+    const chownedDirs = new Set<string>();
+    let entryCount = 0;
+    let completedFiles = 0;
+    let transferredBytes = 0;
+
+    return async (entry) => {
+        if (entry.isSymlink) return;
+
+        entryCount += 1;
+        if (entryCount > maxEntries) {
+            if (entry.stream) entry.stream.resume();
+            throw Object.assign(new Error('Archive exceeds maximum entry count'), { statusCode: 400 });
+        }
+
+        const targetAbs = resolveExtractTarget(params.destDir, entry.name);
+
+        if (entry.isDir) {
+            await ensureExtractDir(params.serverId, targetAbs, params.destDir, chownedDirs);
+            return;
+        }
+
+        const parentDir = path.dirname(targetAbs);
+        await ensureExtractDir(params.serverId, parentDir, params.destDir, chownedDirs);
+        await ensureResolvedPathInsideRoot(parentDir, params.destDir);
+
+        const remainingBytes = maxBytes - transferredBytes;
+        const written = await writeExtractedFile({
+            serverId: params.serverId,
+            stream: entry.stream as Readable,
+            destination: targetAbs,
+            overwrite: params.overwrite,
+            maxBytes: remainingBytes,
+        });
+
+        completedFiles += 1;
+        transferredBytes += written;
+        if (params.onProgress) {
+            await params.onProgress({ completedFiles, transferredBytes });
+        }
+    };
 }
 
 async function runArchiveExtraction(ctx: {
@@ -836,34 +943,21 @@ async function runArchiveExtraction(ctx: {
 }): Promise<void> {
     await fileTransferJobRepository.start(ctx.jobId);
 
-    const chownedDirs = new Set<string>();
     let completedFiles = 0;
     let transferredBytes = 0;
 
-    const onEntry: ExtractEntryHandler = async (entry) => {
-        if (entry.isSymlink) return;
-
-        const targetAbs = resolveExtractTarget(ctx.destDir, entry.name);
-
-        if (entry.isDir) {
-            await ensureExtractDir(ctx.serverId, targetAbs, ctx.destDir, chownedDirs);
-            return;
-        }
-
-        await ensureExtractDir(ctx.serverId, path.dirname(targetAbs), ctx.destDir, chownedDirs);
-        const written = await writeExtractedFile({
-            serverId: ctx.serverId,
-            stream: entry.stream as Readable,
-            destination: targetAbs,
-            overwrite: ctx.overwrite,
-        });
-
-        completedFiles += 1;
-        transferredBytes += written;
-        if (completedFiles % PROGRESS_UPDATE_EVERY_FILES === 0) {
-            await fileTransferJobRepository.updateProgress(ctx.jobId, { completedFiles, transferredBytes });
-        }
-    };
+    const onEntry = createSafeExtractEntryHandler({
+        serverId: ctx.serverId,
+        destDir: ctx.destDir,
+        overwrite: ctx.overwrite,
+        onProgress: async (stats) => {
+            completedFiles = stats.completedFiles;
+            transferredBytes = stats.transferredBytes;
+            if (completedFiles % PROGRESS_UPDATE_EVERY_FILES === 0) {
+                await fileTransferJobRepository.updateProgress(ctx.jobId, { completedFiles, transferredBytes });
+            }
+        },
+    });
 
     try {
         if (ctx.format === 'zip') {
