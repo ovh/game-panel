@@ -23,6 +23,7 @@ import { startLinuxGsmManifestRefreshJob } from './services/linuxGsmManifest.js'
 import { startFileTransferCleanupJob } from './services/fileTransfers.js';
 import { startDownloadTokenCleanupJob } from './services/downloadTokens.js';
 import { startScheduledTaskRunner } from './services/scheduledTasks.js';
+import { clearAllServerTransitions } from './services/serverTransitions.js';
 import { reconcileStalePanelUpdate } from './services/panelUpdates.js';
 import { nowIso } from './utils/time.js';
 
@@ -120,7 +121,7 @@ app.use((_req: Request, res: Response) => {
 app.use(errorHandler);
 
 // WebSocket server
-setupWebSocket(wss);
+const wsController = setupWebSocket(wss);
 
 
 // Bootstraps the app: database init + HTTP server start.
@@ -163,50 +164,62 @@ async function startServer(): Promise<void> {
 
 // Gracefully closes the HTTP server and exits the process.
 let shuttingDown = false;
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+async function shutdownApp(reason: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  logInfo('APP', `${reason} received, shutting down gracefully...`);
+
+  const forceExitTimer = setTimeout(() => {
+    logError('APP:SHUTDOWN', new Error(`Graceful shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms`));
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExitTimer.unref();
+
+  try {
+    // 1) Stop background listeners, jobs, and active server transitions
+    dockerHealthListener?.stop();
+    periodicHealthReconcile?.stop();
+    linuxGsmRefreshJob?.stop();
+    fileTransferCleanupJob?.stop();
+    downloadTokenCleanupJob?.stop();
+    scheduledTaskRunner?.stop();
+    clearAllServerTransitions();
+
+    // 2) Close WebSocket clients, stop pollers/heartbeat, then close WS server
+    wss.clients.forEach((ws) => {
+      try {
+        ws.close(1001, 'Server shutting down');
+      } catch {
+        // Ignore close errors from already-closed sockets.
+      }
+    });
+
+    wsController.stop();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+
+    // 3) Stop accepting new HTTP connections and close existing ones
+    httpServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+
+    // 4) Close DB connection (if you keep a singleton)
+    await closeDatabase();
+
+    clearTimeout(forceExitTimer);
+    logInfo('APP', 'Server closed');
+    process.exit(exitCode);
+  } catch (err) {
+    clearTimeout(forceExitTimer);
+    logError('APP:SHUTDOWN', err);
+    process.exit(1);
+  }
+}
 
 function setupGracefulShutdown(): void {
-  const shutdown = async (signal: 'SIGINT' | 'SIGTERM') => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    logInfo('APP', `${signal} received, shutting down gracefully...`);
-
-    try {
-      // 1) Stop docker listener
-      dockerHealthListener?.stop();
-      periodicHealthReconcile?.stop();
-      linuxGsmRefreshJob?.stop();
-      fileTransferCleanupJob?.stop();
-      downloadTokenCleanupJob?.stop();
-      scheduledTaskRunner?.stop();
-
-      // 2) Close WebSocket clients then server
-      wss.clients.forEach((ws) => {
-        try {
-          ws.close(1001, 'Server shutting down');
-        } catch {
-          // Ignore close errors from already-closed sockets.
-        }
-      });
-
-      await new Promise<void>((resolve) => wss.close(() => resolve()));
-
-      // 3) Stop accepting new HTTP connections
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-
-      // 4) Close DB connection (if you keep a singleton)
-      await closeDatabase();
-
-      logInfo('APP', 'Server closed');
-      process.exit(0);
-    } catch (err) {
-      logError('APP:SHUTDOWN', err);
-      process.exit(1);
-    }
-  };
-
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdownApp('SIGTERM', 0));
+  process.on('SIGINT', () => void shutdownApp('SIGINT', 0));
 }
 
 setupGracefulShutdown();
@@ -217,6 +230,7 @@ function registerGlobalErrorHandlers(): void {
 
   process.on('uncaughtException', (error) => {
     logError('APP:UNCAUGHT_EXCEPTION', error);
+    void shutdownApp('uncaughtException', 1);
   });
 }
 

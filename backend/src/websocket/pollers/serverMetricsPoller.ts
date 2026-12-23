@@ -41,7 +41,11 @@ function broadcastServerMetrics(wss: WebSocketServer): void {
 export function startServerMetricsPoller(wss: WebSocketServer, opts?: ServerMetricsPollerOptions): NodeJS.Timeout {
     const intervalMs = opts?.intervalMs ?? 10_000;
 
+    let running = false;
+
     const timer = setInterval(async () => {
+        if (running) return;
+        running = true;
         try {
             const now = Date.now();
             if (now - lastPruneAt > PRUNE_EVERY_MS) {
@@ -92,6 +96,8 @@ export function startServerMetricsPoller(wss: WebSocketServer, opts?: ServerMetr
             broadcastServerMetrics(wss);
         } catch (error) {
             logError('WS:POLLER:SERVER_METRICS', error);
+        } finally {
+            running = false;
         }
     }, intervalMs);
 

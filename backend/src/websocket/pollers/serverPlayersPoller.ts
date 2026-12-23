@@ -48,7 +48,11 @@ export function startServerPlayersPoller(
 ): NodeJS.Timeout {
     const intervalMs = opts?.intervalMs ?? 10_000;
 
+    let running = false;
+
     const timer = setInterval(async () => {
+        if (running) return;
+        running = true;
         try {
             const targets = collectSubscribers(wss);
 
@@ -61,6 +65,8 @@ export function startServerPlayersPoller(
             await broadcastPlayers(targets);
         } catch (error) {
             logError('WS:POLLER:SERVER_PLAYERS', error);
+        } finally {
+            running = false;
         }
     }, intervalMs);
 
