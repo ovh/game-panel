@@ -172,6 +172,7 @@ async function routeMessage(
   // If not authenticated yet, only auth messages can authenticate
   if (!ws.userId) {
     if (!authenticateFromMessage(ws, message)) return;
+    if (!(await ensureWsUserEnabled(ws))) return;
     if (ws.authTimeout) {
       clearTimeout(ws.authTimeout);
       ws.authTimeout = undefined;

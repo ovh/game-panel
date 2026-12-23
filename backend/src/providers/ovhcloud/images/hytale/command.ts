@@ -3,6 +3,33 @@ import { PROCESS_SIGKILL_DELAY_MS } from './constants.js';
 import type { CommandResult } from './types.js';
 import { logError } from '../../../../utils/logger.js';
 
+const SAFE_SUBPROCESS_ENV_KEYS = [
+    'PATH',
+    'HOME',
+    'LANG',
+    'LC_ALL',
+    'TERM',
+    'TMPDIR',
+    'USER',
+    'LOGNAME',
+] as const;
+
+export function buildSubprocessEnv(
+    baseEnv: NodeJS.ProcessEnv,
+    overrides: Record<string, string> = {}
+): Record<string, string> {
+    const env: Record<string, string> = {};
+
+    for (const key of SAFE_SUBPROCESS_ENV_KEYS) {
+        const value = baseEnv[key];
+        if (typeof value === 'string') {
+            env[key] = value;
+        }
+    }
+
+    return { ...env, ...overrides };
+}
+
 export function appendCapped(current: string, chunk: string, maxLength = 128 * 1024): string {
     const next = current + chunk;
     if (next.length <= maxLength) return next;
@@ -24,7 +51,7 @@ export async function runCommand(
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: options.cwd,
-            env: { ...process.env, ...(options.env ?? {}) },
+            env: buildSubprocessEnv(process.env, options.env),
             stdio: ['ignore', 'pipe', 'pipe'],
         });
 

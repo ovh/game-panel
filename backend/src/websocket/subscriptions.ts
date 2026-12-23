@@ -21,7 +21,12 @@ import {
 import { serializeFileTransferJob } from '../database/repositories/fileTransferJobRepository.js';
 import * as dockerUtils from '../utils/docker.js';
 import { logError } from '../utils/logger.js';
-import { buildServerEnvVisibility, buildServerPermissionVisibility } from '../middleware/auth.js';
+import {
+    buildServerAccessVisibility,
+    buildServerEnvVisibility,
+    buildServerPermissionVisibility,
+    userHasServerAccess,
+} from '../middleware/auth.js';
 import { PERMISSIONS } from '../permissions.js';
 import { nowIso } from '../utils/time.js';
 import type { InstallationProgressRow, ServerActionRow } from '../types/database.js';
@@ -84,7 +89,8 @@ export function cleanupClient(ws: AuthenticatedWebSocket): void {
     }
 }
 
-async function assertServerAccess(_ws: AuthenticatedWebSocket, serverId: number) {
+async function assertServerAccess(ws: AuthenticatedWebSocket, serverId: number) {
+    if (!(await userHasServerAccess(ws, serverId))) return null;
     const server = await serverRepository.findById(serverId);
     if (!server) return null;
     return server;
@@ -377,7 +383,11 @@ export async function handleUnsubscribe(
         subs.logs.delete(serverId);
 
         if (ws.logStreams?.[serverId]) {
-            ws.logStreams[serverId].stop();
+            try {
+                ws.logStreams[serverId].stop();
+            } catch {
+                // Ignore stream shutdown errors.
+            }
             delete ws.logStreams[serverId];
         }
     }
@@ -401,9 +411,11 @@ export async function handleSubscribeServersMetrics(ws: AuthenticatedWebSocket):
 
     sendSafe(ws, { type: 'servers-metrics:subscribed', timestamp: nowIso() });
 
+    const canSeeServer = await buildServerAccessVisibility(ws);
+
     sendSafe(ws, {
         type: 'servers-metrics:update',
-        metrics: getServerMetricsSamples(),
+        metrics: getServerMetricsSamples().filter((sample) => canSeeServer(sample.serverId)),
         timestamp: nowIso(),
     });
 }
