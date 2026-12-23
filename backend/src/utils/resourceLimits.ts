@@ -14,10 +14,25 @@ function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+function parseNumericInput(value: unknown, errorMessage: string): number {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error(errorMessage);
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error(errorMessage);
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) throw new Error(errorMessage);
+    return n;
+  }
+  throw new Error(errorMessage);
+}
+
 function parseMemoryMb(value: unknown): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
 
-  const n = typeof value === 'number' ? value : Number(value);
+  const n = parseNumericInput(value, 'resourceLimits.memoryMb must be an integer');
   if (!Number.isInteger(n)) {
     throw new Error('resourceLimits.memoryMb must be an integer');
   }
@@ -31,10 +46,7 @@ function parseMemoryMb(value: unknown): number | undefined {
 function parseCpu(value: unknown): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
 
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) {
-    throw new Error('resourceLimits.cpu must be a number');
-  }
+  const n = parseNumericInput(value, 'resourceLimits.cpu must be a number');
   if (n < MIN_CPU) {
     throw new Error(`resourceLimits.cpu must be at least ${MIN_CPU}`);
   }

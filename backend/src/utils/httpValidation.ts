@@ -64,9 +64,18 @@ export function optionalBoolean(value: unknown, message: string): boolean | unde
 
 export function optionalNumber(value: unknown, message: string): number | undefined {
     if (value === undefined || value === null) return undefined;
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed)) badRequest(message);
-    return parsed;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (!trimmed) badRequest(message);
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) badRequest(message);
+        return parsed;
+    }
+    if (typeof value === 'number') {
+        if (!Number.isFinite(value)) badRequest(message);
+        return value;
+    }
+    badRequest(message);
 }
 
 export function boundedInt(value: unknown, fallback: number, min: number, max: number): number {
