@@ -58,5 +58,5 @@ export function toIsoTimestamp(input?: string | number | Date | null): string {
 export function toIsoTimestampOrNull(input?: string | number | Date | null): string | null {
   if (input === undefined || input === null) return null;
   if (typeof input === 'string' && !input.trim()) return null;
-  return toIsoTimestamp(input);
+  return toIsoTimestampIfValid(input);
 }

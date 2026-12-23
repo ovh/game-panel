@@ -17,8 +17,16 @@ export type NormalizedPorts = {
 /* ------------------------------------------------------------------ */
 
 function toInt(v: unknown): number | null {
-    const n = Number.parseInt(String(v), 10);
-    return Number.isFinite(n) ? n : null;
+    if (typeof v === 'number') {
+        return Number.isInteger(v) ? v : null;
+    }
+    if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (!/^\d+$/.test(trimmed)) return null;
+        const n = Number.parseInt(trimmed, 10);
+        return Number.isSafeInteger(n) ? n : null;
+    }
+    return null;
 }
 
 function normalizeEntries(
