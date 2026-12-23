@@ -107,7 +107,9 @@ export function normalizeHealthcheckPayload(payload?: HealthcheckPayload): Norma
     if (type === 'process') {
         const rawName = requireField(raw, 'name');
         const name = typeof rawName === 'string' ? rawName.trim() : '';
-        if (!name) throw new Error('healthcheck.name must be a non-empty string');
+        if (!name || name.length > 128 || !/^[A-Za-z0-9._-]+$/.test(name)) {
+            throw new Error('healthcheck.name must match /^[A-Za-z0-9._-]+$/ (max 128 characters)');
+        }
         return { mode: 'override', probe: { type, name }, ...timing };
     }
 

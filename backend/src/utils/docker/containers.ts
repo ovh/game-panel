@@ -165,7 +165,7 @@ export async function imageExists(image: string): Promise<boolean> {
     }
 }
 
-function buildDockerHealthcheck(hc: NormalizedHealthcheck | null): any | undefined {
+export function buildDockerHealthcheck(hc: NormalizedHealthcheck | null): any | undefined {
     if (!hc) return undefined;
 
     if (hc.mode === 'disabled') {
@@ -187,8 +187,10 @@ function buildDockerHealthcheck(hc: NormalizedHealthcheck | null): any | undefin
     }
 
     if (hc.probe.type === 'process') {
-        const safeLiteral = hc.probe.name.replace(/"/g, '\\"');
-        const escaped = escapeRegexLiteral(safeLiteral);
+        if (!/^[A-Za-z0-9._-]{1,128}$/.test(hc.probe.name)) {
+            throw new Error('healthcheck.name must match /^[A-Za-z0-9._-]+$/ (max 128 characters)');
+        }
+        const escaped = escapeRegexLiteral(hc.probe.name);
         const pattern = `[${escaped[0]}]${escaped.slice(1)}`;
         return {
             Test: ['CMD-SHELL', `pgrep -f "${pattern}" >/dev/null || exit 1`],
