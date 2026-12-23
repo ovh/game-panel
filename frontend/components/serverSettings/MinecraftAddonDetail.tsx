@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { AppButton } from '../../src/ui/components';
 import { apiClient } from '../../utils/api';
+import { toSafeHttpUrl } from '../../utils/url';
 import { Markdown } from '../Markdown';
 import type { AddonDependency, AddonProject } from '../../utils/minecraftAddons';
 
@@ -287,10 +288,10 @@ export function MinecraftAddonDetail({
               {(project.links.source || project.links.issues || project.links.wiki || project.links.discord) && (
                 <div className="flex flex-wrap gap-3 text-xs">
                   {([['source', 'Source'], ['issues', 'Issues'], ['wiki', 'Wiki'], ['discord', 'Discord']] as const).map(([key, lbl]) => {
-                    const url = project.links[key];
-                    if (!url) return null;
+                    const safeUrl = toSafeHttpUrl(project.links[key]);
+                    if (!safeUrl) return null;
                     return (
-                      <a key={key} href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[var(--color-cyan-400)] hover:underline">
+                      <a key={key} href={safeUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[var(--color-cyan-400)] hover:underline">
                         {lbl} <ExternalLink className="w-3 h-3" />
                       </a>
                     );

@@ -57,12 +57,13 @@ const formatNewsDate = (timestamp: number): string => {
   });
 };
 
-const URL_REGEX = /(https?:\/\/[^\s]+)/g;
+const URL_SPLIT_REGEX = /(https?:\/\/[^\s]+)/g;
+const URL_TEST_REGEX = /^https?:\/\/[^\s]+$/;
 
 function renderDescriptionWithLinks(text: string) {
-  const parts = text.split(URL_REGEX);
+  const parts = text.split(URL_SPLIT_REGEX);
   return parts.map((part, i) =>
-    URL_REGEX.test(part) ? (
+    URL_TEST_REGEX.test(part) ? (
       <a
         key={i}
         href={part}

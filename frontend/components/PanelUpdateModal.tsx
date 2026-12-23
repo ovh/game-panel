@@ -11,6 +11,7 @@ import {
 import { useTheme } from '../contexts/ThemeContext';
 import { useBodyScrollLock } from '../src/ui/utils/useBodyScrollLock';
 import { apiClient, type PanelUpdateCheck, type ReleaseNotes } from '../utils/api';
+import { toSafeHttpUrl } from '../utils/url';
 import { Markdown } from './Markdown';
 
 interface PanelUpdateModalProps {
@@ -20,7 +21,8 @@ interface PanelUpdateModalProps {
 }
 
 function ReleaseNotesBlock({ release, isDark, heading }: { release: ReleaseNotes; isDark: boolean; heading?: string }) {
-  const hasMeta = heading || release.prerelease || release.htmlUrl;
+  const safeReleaseUrl = toSafeHttpUrl(release.htmlUrl);
+  const hasMeta = heading || release.prerelease || safeReleaseUrl;
   return (
     <div className="space-y-1.5">
       {hasMeta && (
@@ -35,9 +37,9 @@ function ReleaseNotesBlock({ release, isDark, heading }: { release: ReleaseNotes
               pre-release
             </span>
           )}
-          {release.htmlUrl && (
+          {safeReleaseUrl && (
             <a
-              href={release.htmlUrl}
+              href={safeReleaseUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="ml-auto text-[11px] text-[#157EEA] hover:underline"

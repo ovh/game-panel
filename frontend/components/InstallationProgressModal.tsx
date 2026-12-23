@@ -5,6 +5,7 @@ import { useBodyScrollLock } from '../src/ui/utils/useBodyScrollLock';
 import { useFocusTrap } from '../src/ui/utils/useFocusTrap';
 import type { InstallInteraction, InstallStep } from '../types/gameServer';
 import { getInstallStepLabel } from '../utils/installStepLabels';
+import { toSafeHttpUrl } from '../utils/url';
 
 interface InstallationProgressModalProps {
   isOpen: boolean;
@@ -236,7 +237,7 @@ export function InstallationProgressModal({
                   userCode?: string;
                   purpose?: string;
                 };
-                const url = p.verificationUriComplete ?? p.verificationUri ?? '';
+                const safeUrl = toSafeHttpUrl(p.verificationUriComplete ?? p.verificationUri);
                 const mins = expiresInSec !== null ? Math.ceil(expiresInSec / 60) : null;
                 const authSubtitle =
                   p.purpose === 'downloader'
@@ -272,15 +273,21 @@ export function InstallationProgressModal({
                     </ol>
 
                     <div className="flex items-center justify-between gap-3">
-                      <a
-                        href={url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black dark:bg-yellow-500 dark:hover:bg-yellow-400 font-semibold text-sm transition-colors"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                        Open auth page
-                      </a>
+                      {safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black dark:bg-yellow-500 dark:hover:bg-yellow-400 font-semibold text-sm transition-colors"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          Open auth page
+                        </a>
+                      ) : (
+                        <span className="text-xs text-amber-700/80 dark:text-yellow-400/60">
+                          Auth link unavailable
+                        </span>
+                      )}
                       {mins !== null && (
                         <span className="text-xs text-amber-700/80 dark:text-yellow-400/60">
                           Expires in {mins} min

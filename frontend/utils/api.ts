@@ -133,14 +133,22 @@ class ApiClient {
   setAuthToken(token: string) {
     this.token = token;
     this.client.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-    localStorage.setItem(AUTH_TOKEN_KEY, token);
+    try {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } catch {
+      // Storage may be unavailable or restricted (e.g. private browsing).
+    }
     setCookieValue(AUTH_TOKEN_KEY, token);
   }
 
   clearAuth() {
     this.token = null;
     delete this.client.defaults.headers.common['Authorization'];
-    localStorage.removeItem(AUTH_TOKEN_KEY);
+    try {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    } catch {
+      // Storage may be unavailable or restricted.
+    }
     clearCookieValue(AUTH_TOKEN_KEY);
     this.realtime.resetState();
     this.realtime.close();
